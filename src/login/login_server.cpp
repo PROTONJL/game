@@ -2,6 +2,7 @@
 #include "../common/log/logger.h"
 #include "../common/protocol/message_id.h"
 #include "../common/utils/token.h"
+#include "../common/security/password_hasher.h"
 #include <event2/buffer.h>
 #include <nlohmann/json.hpp>
 #include <mysql_connection.h>
@@ -189,8 +190,10 @@ void LoginServer::handleLogin(struct bufferevent* bev, uint64_t uid, const std::
             uint64_t dbUid = res->getUInt64("uid");
             std::string passwordHash = res->getString("password_hash");
             
-            // 验证密码（这里简化处理，实际应该使用bcrypt等）
-            if (passwordHash == password) { // TODO: 使用正确的密码验证
+            // 使用bcrypt验证密码
+            bool passwordValid = common::security::PasswordHasher::verifyPassword(password, passwordHash);
+            
+            if (passwordValid) {
                 // 生成Token
                 std::string token = common::utils::TokenManager::generateToken(dbUid);
                 
@@ -281,7 +284,20 @@ void LoginServer::handleRegister(struct bufferevent* bev, uint64_t uid, const st
         sql::PreparedStatement* insertStmt = conn->getConnection()->prepareStatement(
             "INSERT INTO users (username, password_hash, email) VALUES (?, ?, ?)");
         insertStmt->setString(1, username);
-        insertStmt->setString(2, password); // TODO: 使用密码哈希
+        
+        // 使用bcrypt哈希密码
+        std::string passwordHash = common::security::PasswordHasher::hashPassword(password);
+        if (passwordHash.empty()) {
+            LOG_ERROR("Failed to hash password for user: " + username);
+            delete checkStmt;
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                        uid, R"({"code":6,"message":"Server error"})");
+            return;
+        }
+        
+        insertStmt->setString(2, passwordHash);
         insertStmt->setString(3, email);
         insertStmt->executeUpdate();
         

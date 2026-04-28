@@ -77,6 +77,7 @@ add_library(common_lib STATIC
     src/common/db/redis_client.cpp
     src/common/utils/token.cpp
     src/common/config/config_manager.cpp
+    src/common/security/password_hasher.cpp
 )
 
 target_link_libraries(common_lib
@@ -84,6 +85,7 @@ target_link_libraries(common_lib
     ${LIBEVENT_PTHREADS_LIBRARIES}
     ${HIREDIS_LIB}
     ${MYSQL_LIB}
+    crypt
     Threads::Threads
     uuid
     fmt

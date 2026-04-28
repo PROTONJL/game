@@ -1,0 +1,352 @@
+#include "login_server.h"
+#include "../common/log/logger.h"
+#include "../common/protocol/message_id.h"
+#include "../common/utils/token.h"
+#include <event2/buffer.h>
+#include <nlohmann/json.hpp>
+#include <mysql_connection.h>
+#include <cppconn/prepared_statement.h>
+#include <cppconn/resultset.h>
+#include <arpa/inet.h>
+#include <cstring>
+
+using json = nlohmann::json;
+
+namespace login {
+
+LoginServer::LoginServer() : base_(nullptr), listener_(nullptr) {
+}
+
+LoginServer::~LoginServer() {
+    stop();
+}
+
+bool LoginServer::start(uint16_t port) {
+    LOG_INFO("Starting LoginServer...");
+    
+    // 创建event_base
+    base_ = event_base_new();
+    if (!base_) {
+        LOG_ERROR("Failed to create event_base");
+        return false;
+    }
+    
+    // 设置监听
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    
+    listener_ = evconnlistener_new_bind(base_, onAccept, this,
+                                       LEV_OPT_REUSEABLE | LEV_OPT_CLOSE_ON_FREE,
+                                       -1, (struct sockaddr*)&addr, sizeof(addr));
+    
+    if (!listener_) {
+        LOG_ERROR("Failed to create listener");
+        event_base_free(base_);
+        return false;
+    }
+    
+    LOG_INFO("LoginServer started on port " + std::to_string(port));
+    
+    // 运行事件循环
+    event_base_dispatch(base_);
+    
+    return true;
+}
+
+void LoginServer::stop() {
+    LOG_INFO("Stopping LoginServer...");
+    
+    if (listener_) {
+        evconnlistener_free(listener_);
+        listener_ = nullptr;
+    }
+    
+    if (base_) {
+        event_base_free(base_);
+        base_ = nullptr;
+    }
+    
+    onlineUsers_.clear();
+}
+
+void LoginServer::onAccept(evconnlistener* /*listener*/, evutil_socket_t fd,
+                          struct sockaddr* addr, int /*socklen*/, void* ptr) {
+    auto* server = static_cast<LoginServer*>(ptr);
+    
+    LOG_INFO("New connection from " + 
+             std::string(inet_ntoa(((sockaddr_in*)addr)->sin_addr)));
+    
+    // 创建bufferevent
+    struct bufferevent* bev = bufferevent_socket_new(server->base_, fd, BEV_OPT_CLOSE_ON_FREE);
+    if (!bev) {
+        LOG_ERROR("Failed to create bufferevent");
+        close(fd);
+        return;
+    }
+    
+    // 设置回调
+    bufferevent_setcb(bev, onRead, nullptr, onEvent, server);
+    bufferevent_enable(bev, EV_READ | EV_WRITE);
+}
+
+void LoginServer::onRead(struct bufferevent* bev, void* ptr) {
+    auto* server = static_cast<LoginServer*>(ptr);
+    
+    struct evbuffer* input = bufferevent_get_input(bev);
+    size_t len = evbuffer_get_length(input);
+    
+    if (len == 0) {
+        return;
+    }
+    
+    // 读取数据
+    std::vector<uint8_t> data(len);
+    evbuffer_remove(input, data.data(), len);
+    
+    // 解析消息包
+    common::net::Packet packet;
+    if (!packet.deserialize(data.data(), data.size())) {
+        LOG_WARN("Failed to deserialize packet");
+        return;
+    }
+    
+    // 处理消息
+    server->handleMessage(bev, packet);
+}
+
+void LoginServer::onEvent(struct bufferevent* bev, short events, void* ptr) {
+    auto* server = static_cast<LoginServer*>(ptr);
+    
+    if (events & BEV_EVENT_EOF) {
+        LOG_INFO("Connection closed");
+    } else if (events & BEV_EVENT_ERROR) {
+        LOG_ERROR("Connection error");
+    }
+    
+    // 从在线用户中移除
+    for (auto it = server->onlineUsers_.begin(); it != server->onlineUsers_.end();) {
+        if (it->second == bev) {
+            LOG_INFO("User " + std::to_string(it->first) + " disconnected");
+            it = server->onlineUsers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    
+    bufferevent_free(bev);
+}
+
+void LoginServer::handleMessage(struct bufferevent* bev, const common::net::Packet& packet) {
+    auto messageId = static_cast<common::protocol::MessageId>(packet.getMessageId());
+    
+    switch (messageId) {
+        case common::protocol::MessageId::LOGIN_REQUEST:
+            handleLogin(bev, packet.getUid(), packet.getBody());
+            break;
+        case common::protocol::MessageId::REGISTER_REQUEST:
+            handleRegister(bev, packet.getUid(), packet.getBody());
+            break;
+        case common::protocol::MessageId::LOGOUT_REQUEST:
+            handleLogout(bev, packet.getUid(), packet.getBody());
+            break;
+        default:
+            LOG_WARN("Unknown message ID: " + std::to_string(packet.getMessageId()));
+            break;
+    }
+}
+
+void LoginServer::handleLogin(struct bufferevent* bev, uint64_t uid, const std::string& body) {
+    try {
+        json req = json::parse(body);
+        std::string username = req.value("username", "");
+        std::string password = req.value("password", "");
+        
+        if (username.empty() || password.empty()) {
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
+                        uid, R"({"code":2,"message":"Invalid parameters"})");
+            return;
+        }
+        
+        // 查询数据库验证用户
+        auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
+        if (!conn) {
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
+                        uid, R"({"code":6,"message":"Database error"})");
+            return;
+        }
+        
+        sql::PreparedStatement* pstmt = conn->getConnection()->prepareStatement(
+            "SELECT uid, password_hash FROM users WHERE username = ? AND status = 1");
+        pstmt->setString(1, username);
+        
+        sql::ResultSet* res = pstmt->executeQuery();
+        
+        json resp;
+        if (res->next()) {
+            uint64_t dbUid = res->getUInt64("uid");
+            std::string passwordHash = res->getString("password_hash");
+            
+            // 验证密码（这里简化处理，实际应该使用bcrypt等）
+            if (passwordHash == password) { // TODO: 使用正确的密码验证
+                // 生成Token
+                std::string token = common::utils::TokenManager::generateToken(dbUid);
+                
+                // 保存Token到Redis
+                common::cache::RedisClient::getInstance().set(
+                    "token:" + token, std::to_string(dbUid), 86400); // 24小时过期
+                
+                // 更新最后登录时间
+                sql::PreparedStatement* updateStmt = conn->getConnection()->prepareStatement(
+                    "UPDATE users SET last_login = NOW() WHERE uid = ?");
+                updateStmt->setUInt64(1, dbUid);
+                updateStmt->executeUpdate();
+                delete updateStmt;
+                
+                // 添加到在线用户
+                onlineUsers_[dbUid] = bev;
+                
+                resp["code"] = 0;
+                resp["message"] = "Success";
+                resp["uid"] = dbUid;
+                resp["token"] = token;
+                
+                LOG_INFO("User " + username + " logged in successfully");
+            } else {
+                resp["code"] = 1;
+                resp["message"] = "Invalid password";
+            }
+        } else {
+            resp["code"] = 3;
+            resp["message"] = "User not found";
+        }
+        
+        delete res;
+        delete pstmt;
+        common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+        
+        sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
+                    uid, resp.dump());
+        
+    } catch (const std::exception& e) {
+        LOG_ERROR("Login error: " + std::string(e.what()));
+        sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
+                    uid, R"({"code":6,"message":"Server error"})");
+    }
+}
+
+void LoginServer::handleRegister(struct bufferevent* bev, uint64_t uid, const std::string& body) {
+    try {
+        json req = json::parse(body);
+        std::string username = req.value("username", "");
+        std::string password = req.value("password", "");
+        std::string email = req.value("email", "");
+        
+        if (username.empty() || password.empty()) {
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                        uid, R"({"code":2,"message":"Invalid parameters"})");
+            return;
+        }
+        
+        // 插入数据库
+        auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
+        if (!conn) {
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                        uid, R"({"code":6,"message":"Database error"})");
+            return;
+        }
+        
+        // 检查用户名是否已存在
+        sql::PreparedStatement* checkStmt = conn->getConnection()->prepareStatement(
+            "SELECT COUNT(*) as cnt FROM users WHERE username = ?");
+        checkStmt->setString(1, username);
+        sql::ResultSet* res = checkStmt->executeQuery();
+        
+        if (res->next() && res->getInt("cnt") > 0) {
+            delete res;
+            delete checkStmt;
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                        uid, R"({"code":4,"message":"Username already exists"})");
+            return;
+        }
+        
+        delete res;
+        delete checkStmt;
+        
+        // 插入新用户
+        sql::PreparedStatement* insertStmt = conn->getConnection()->prepareStatement(
+            "INSERT INTO users (username, password_hash, email) VALUES (?, ?, ?)");
+        insertStmt->setString(1, username);
+        insertStmt->setString(2, password); // TODO: 使用密码哈希
+        insertStmt->setString(3, email);
+        insertStmt->executeUpdate();
+        
+        // 获取最后插入的ID
+        sql::Statement* stmt = conn->getConnection()->createStatement();
+        sql::ResultSet* idRes = stmt->executeQuery("SELECT LAST_INSERT_ID() as id");
+        uint64_t newUid = 0;
+        if (idRes->next()) {
+            newUid = idRes->getUInt64("id");
+        }
+        delete idRes;
+        delete stmt;
+        delete insertStmt;
+        
+        // 创建用户资料
+        sql::PreparedStatement* profileStmt = conn->getConnection()->prepareStatement(
+            "INSERT INTO user_profiles (uid, nickname) VALUES (?, ?)");
+        profileStmt->setUInt64(1, newUid);
+        profileStmt->setString(2, username);
+        profileStmt->executeUpdate();
+        delete profileStmt;
+        
+        common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+        
+        json resp;
+        resp["code"] = 0;
+        resp["message"] = "Success";
+        resp["uid"] = newUid;
+        
+        sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                    uid, resp.dump());
+        
+        LOG_INFO("User " + username + " registered successfully with uid: " + std::to_string(newUid));
+        
+    } catch (const std::exception& e) {
+        LOG_ERROR("Register error: " + std::string(e.what()));
+        sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                    uid, R"({"code":6,"message":"Server error"})");
+    }
+}
+
+void LoginServer::handleLogout(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
+    // 从在线用户中移除
+    auto it = onlineUsers_.find(uid);
+    if (it != onlineUsers_.end()) {
+        onlineUsers_.erase(it);
+    }
+    
+    json resp;
+    resp["code"] = 0;
+    resp["message"] = "Success";
+    
+    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
+                uid, resp.dump());
+    
+    LOG_INFO("User " + std::to_string(uid) + " logged out");
+}
+
+void LoginServer::sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,
+                              const std::string& body) {
+    common::net::Packet packet(messageId, uid, body);
+    auto data = packet.serialize();
+    
+    evbuffer* output = bufferevent_get_output(bev);
+    evbuffer_add(output, data.data(), data.size());
+}
+
+} // namespace login

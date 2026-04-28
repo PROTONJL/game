@@ -1,0 +1,71 @@
+# ===================== 1. CMake 构建产物 =====================
+# 所有构建目录（你的项目里是 cmake-build-debug）
+cmake-build-*/
+build*/
+bin/
+lib/
+CMakeFiles/
+Testing/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+.ninja_log
+build.ninja
+
+# ===================== 2. CLion / IDE 相关文件 =====================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.iml
+*.ipr
+*.iws
+out/
+
+# ===================== 3. 日志与临时文件 =====================
+logs/
+*.log
+*.tmp
+*.temp
+*.bak
+*.pid
+
+# ===================== 4. 敏感配置文件（按需排除） =====================
+# 服务器配置（如果 deploy/ 里的 yaml 包含本地 IP/密码，建议排除）
+# deploy/*.yaml
+# config/server.conf
+
+# 如果需要保留示例配置，只排除带本地信息的
+deploy/*local*.yaml
+config/*local*.conf
+
+# 数据库文件（如果有本地 SQLite）
+*.db
+*.sqlite
+*.sqlite3
+
+# ===================== 5. 第三方依赖与编译产物 =====================
+/external/
+*.a
+*.so
+*.so.*
+*.dll
+*.exe
+*.out
+*.app
+
+# ===================== 6. Python 相关（test_client.py 不排除，但缓存要清） =====================
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+.venv/
+venv/
+
+# ===================== 7. Git =====================
+.gitignore.bak

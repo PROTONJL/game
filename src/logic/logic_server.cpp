@@ -1,6 +1,7 @@
 #include "logic_server.h"
 #include "../common/log/logger.h"
 #include "../common/protocol/message_id.h"
+#include "../common/db/resource_manager.h"
 #include <event2/buffer.h>
 #include <nlohmann/json.hpp>
 #include <mysql_connection.h>
@@ -164,7 +165,27 @@ void LogicServer::onTcpRead(struct bufferevent* bev, void* ptr) {
 }
 
 void LogicServer::onTcpEvent(struct bufferevent* bev, short events, void* ptr) {
-    LOG_INFO("TCP connection event");
+    auto* server = static_cast<LogicServer*>(ptr);
+    
+    if (events & BEV_EVENT_EOF) {
+        LOG_INFO("TCP connection closed");
+    } else if (events & BEV_EVENT_ERROR) {
+        LOG_ERROR("TCP connection error");
+    }
+    
+    // 清理uidToBev_映射
+    {
+        std::lock_guard<std::mutex> lock(server->uidToBevMutex_);
+        for (auto it = server->uidToBev_.begin(); it != server->uidToBev_.end(); ) {
+            if (it->second == bev) {
+                it = server->uidToBev_.erase(it);
+                LOG_DEBUG("Removed uid from uidToBev mapping");
+            } else {
+                ++it;
+            }
+        }
+    }
+    
     bufferevent_free(bev);
 }
 
@@ -217,7 +238,10 @@ void LogicServer::handleTcpMessage(struct bufferevent* bev, const common::net::P
             room.player1State.deaths = 0;
             
             rooms_[roomId] = room;
-            uidToBev_[packet.getUid()] = bev;
+            {
+                std::lock_guard<std::mutex> lock(uidToBevMutex_);
+                uidToBev_[packet.getUid()] = bev;
+            }
             
             LOG_INFO("Game room created: " + roomId);
             
@@ -351,15 +375,14 @@ void LogicServer::endGame(GameRoom* room, uint64_t winnerUid) {
     try {
         auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
         if (conn) {
-            sql::PreparedStatement* pstmt = conn->getConnection()->prepareStatement(
+            common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
                 "UPDATE battle_records SET winner_uid = ?, end_time = NOW(), "
                 "duration_seconds = TIMESTAMPDIFF(SECOND, start_time, NOW()) "
-                "WHERE room_id = ?");
+                "WHERE room_id = ?"));
             pstmt->setUInt64(1, winnerUid);
             pstmt->setString(2, room->roomId);
             pstmt->executeUpdate();
             
-            delete pstmt;
             common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         }
     } catch (const std::exception& e) {

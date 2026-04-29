@@ -89,6 +89,7 @@ private:
     
     // UID到bufferevent的映射
     std::unordered_map<uint64_t, struct bufferevent*> uidToBev_;
+    std::mutex uidToBevMutex_;
 };
 
 } // namespace logic

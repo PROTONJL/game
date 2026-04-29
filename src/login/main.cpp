@@ -14,6 +14,8 @@ void signalHandler(int sig) {
     if (g_loginServer) {
         g_loginServer->stop();
     }
+    // 优雅关闭连接池
+    common::db::MySqlConnectionPool::getInstance().shutdown();
 }
 
 int main() {
@@ -62,13 +64,17 @@ int main() {
         std::string mysqlUser = config.getString("mysql", "user", "root");
         std::string mysqlPassword = config.getString("mysql", "password", "");
         std::string mysqlDatabase = config.getString("mysql", "database", "fps_game");
-        unsigned int poolSize = config.getUInt("mysql", "pool_size", 10);
         
         LOG_INFO("Connecting to MySQL: " + mysqlHost + ":" + std::to_string(mysqlPort));
         LOG_INFO("MySQL user: " + mysqlUser + ", password length: " + std::to_string(mysqlPassword.length()));
         
+        // 使用新的连接池配置：初始5个，最大20个，空闲超时300秒
         common::db::MySqlConnectionPool::getInstance().init(
-            mysqlHost, mysqlPort, mysqlUser, mysqlPassword, mysqlDatabase, poolSize);
+            mysqlHost, mysqlPort, mysqlUser, mysqlPassword, mysqlDatabase,
+            5,   // initialSize
+            20,  // maxSize
+            300  // idleTimeout
+        );
     } catch (const std::exception& e) {
         LOG_ERROR("Failed to init MySQL pool: " + std::string(e.what()));
         return -1;

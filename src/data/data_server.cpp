@@ -1,6 +1,7 @@
 #include "data_server.h"
 #include "../common/log/logger.h"
 #include "../common/protocol/message_id.h"
+#include "../common/db/resource_manager.h"
 #include <event2/buffer.h>
 #include <nlohmann/json.hpp>
 #include <mysql_connection.h>
@@ -158,13 +159,13 @@ void DataServer::handleQueryProfile(struct bufferevent* bev, uint64_t uid, const
             return;
         }
         
-        sql::PreparedStatement* pstmt = conn->getConnection()->prepareStatement(
+        common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
             "SELECT u.username, u.email, p.nickname, p.level, p.exp, "
             "p.wins, p.losses, p.kills, p.deaths, p.rank_score "
-            "FROM users u JOIN user_profiles p ON u.uid = p.uid WHERE u.uid = ?");
+            "FROM users u JOIN user_profiles p ON u.uid = p.uid WHERE u.uid = ?"));
         pstmt->setUInt64(1, queryUid);
         
-        sql::ResultSet* res = pstmt->executeQuery();
+        common::db::ResultSetPtr res(pstmt->executeQuery());
         
         json resp;
         if (res->next()) {
@@ -193,8 +194,6 @@ void DataServer::handleQueryProfile(struct bufferevent* bev, uint64_t uid, const
             resp["message"] = "User not found";
         }
         
-        delete res;
-        delete pstmt;
         common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         
         sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::PROFILE_RESPONSE),
@@ -229,7 +228,7 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
         }
         
         // 更新玩家统计
-        sql::PreparedStatement* pstmt = conn->getConnection()->prepareStatement(
+        common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
             "UPDATE user_profiles SET "
             "wins = wins + ?, "
             "losses = losses + ?, "
@@ -237,7 +236,7 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
             "deaths = deaths + ?, "
             "exp = exp + ?, "
             "rank_score = rank_score + ? "
-            "WHERE uid = ?");
+            "WHERE uid = ?"));
         
         pstmt->setInt(1, isWinner ? 1 : 0);
         pstmt->setInt(2, isWinner ? 0 : 1);
@@ -248,7 +247,6 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
         pstmt->setUInt64(7, playerUid);
         
         pstmt->executeUpdate();
-        delete pstmt;
         
         // 清除缓存
         std::string cacheKey = "profile:" + std::to_string(playerUid);

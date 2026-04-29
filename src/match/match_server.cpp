@@ -2,6 +2,7 @@
 #include "../common/log/logger.h"
 #include "../common/protocol/message_id.h"
 #include "../common/utils/token.h"
+#include "../common/db/resource_manager.h"
 #include <event2/buffer.h>
 #include <nlohmann/json.hpp>
 #include <mysql_connection.h>
@@ -163,17 +164,15 @@ void MatchServer::handleMatchRequest(struct bufferevent* bev, uint64_t uid, cons
         
         auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
         if (conn) {
-            sql::PreparedStatement* pstmt = conn->getConnection()->prepareStatement(
-                "SELECT rank_score FROM user_profiles WHERE uid = ?");
+            common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
+                "SELECT rank_score FROM user_profiles WHERE uid = ?"));
             pstmt->setUInt64(1, uid);
-            sql::ResultSet* res = pstmt->executeQuery();
+            common::db::ResultSetPtr res(pstmt->executeQuery());
             
             if (res->next()) {
                 rankScore = res->getInt("rank_score");
             }
             
-            delete res;
-            delete pstmt;
             common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         }
         
@@ -260,20 +259,20 @@ bool MatchServer::tryMatchPlayers() {
         return false;
     }
     
+    LOG_INFO("Matched players: " + std::to_string(player1.uid) + " vs " + 
+            std::to_string(player2.uid));
+    
+    // 创建房间（在移除之前发送消息）
+    createRoom(player1, player2);
+    
     // 移除等待列表
     waitingPlayers_.erase(player1.uid);
     waitingPlayers_.erase(player2.uid);
     
-    LOG_INFO("Matched players: " + std::to_string(player1.uid) + " vs " + 
-            std::to_string(player2.uid));
-    
-    // 创建房间
-    createRoom(player1.uid, player2.uid);
-    
     return true;
 }
 
-void MatchServer::createRoom(uint64_t player1, uint64_t player2) {
+void MatchServer::createRoom(const MatchPlayer& player1, const MatchPlayer& player2) {
     try {
         // 生成房间ID
         std::string roomId = common::utils::UuidGenerator::generateUuid();
@@ -281,14 +280,13 @@ void MatchServer::createRoom(uint64_t player1, uint64_t player2) {
         // 保存房间到数据库
         auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
         if (conn) {
-            sql::PreparedStatement* pstmt = conn->getConnection()->prepareStatement(
-                "INSERT INTO rooms (room_id, player1_uid, player2_uid, status) VALUES (?, ?, ?, 1)");
+            common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
+                "INSERT INTO rooms (room_id, player1_uid, player2_uid, status) VALUES (?, ?, ?, 1)"));
             pstmt->setString(1, roomId);
-            pstmt->setUInt64(2, player1);
-            pstmt->setUInt64(3, player2);
+            pstmt->setUInt64(2, player1.uid);
+            pstmt->setUInt64(3, player2.uid);
             pstmt->executeUpdate();
             
-            delete pstmt;
             common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         }
         
@@ -297,27 +295,25 @@ void MatchServer::createRoom(uint64_t player1, uint64_t player2) {
         resp["code"] = 0;
         resp["message"] = "Match found";
         resp["room_id"] = roomId;
-        resp["player1_uid"] = player1;
-        resp["player2_uid"] = player2;
+        resp["player1_uid"] = player1.uid;
+        resp["player2_uid"] = player2.uid;
         resp["logic_server_host"] = "127.0.0.1"; // TODO: 从配置读取
         resp["logic_server_port"] = 8085;
         
         std::string respStr = resp.dump();
         
         // 发送给player1
-        auto it1 = waitingPlayers_.find(player1);
-        if (it1 != waitingPlayers_.end() && it1->second.bev) {
-            sendResponse(it1->second.bev, 
+        if (player1.bev) {
+            sendResponse(player1.bev, 
                         static_cast<uint32_t>(common::protocol::MessageId::ROOM_ASSIGNED),
-                        player1, respStr);
+                        player1.uid, respStr);
         }
         
         // 发送给player2
-        auto it2 = waitingPlayers_.find(player2);
-        if (it2 != waitingPlayers_.end() && it2->second.bev) {
-            sendResponse(it2->second.bev,
+        if (player2.bev) {
+            sendResponse(player2.bev,
                         static_cast<uint32_t>(common::protocol::MessageId::ROOM_ASSIGNED),
-                        player2, respStr);
+                        player2.uid, respStr);
         }
         
         LOG_INFO("Room created: " + roomId);

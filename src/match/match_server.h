@@ -11,6 +11,7 @@
 #include "../common/net/packet.h"
 #include "../common/db/mysql_pool.h"
 #include "../common/db/redis_client.h"
+#include "../common/db/resource_manager.h"
 
 namespace match {
 
@@ -56,7 +57,7 @@ private:
     bool tryMatchPlayers();
     
     // 创建房间
-    void createRoom(uint64_t player1, uint64_t player2);
+    void createRoom(const MatchPlayer& player1, const MatchPlayer& player2);
     
     // 发送响应
     void sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,

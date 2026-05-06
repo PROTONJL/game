@@ -171,55 +171,58 @@ void DataServer::handleQueryProfile(struct bufferevent* bev, uint64_t uid, const
             return;
         }
         
-        common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
-            "SELECT u.username, u.email, p.nickname, p.level, p.exp, "
-            "p.wins, p.losses, p.kills, p.deaths, p.rank_score "
-            "FROM users u JOIN user_profiles p ON u.uid = p.uid WHERE u.uid = ?"));
-        pstmt->setUInt64(1, queryUid);
-        
-        common::db::ResultSetPtr res(pstmt->executeQuery());
-        
-        json resp;
-        if (res->next()) {
-            resp["code"] = 0;
-            resp["message"] = "Success";
+        try {
+            auto res = conn->executeQuery(
+                "SELECT u.username, u.email, p.nickname, p.level, p.exp, "
+                "p.wins, p.losses, p.kills, p.deaths, p.rank_score "
+                "FROM users u JOIN user_profiles p ON u.uid = p.uid WHERE u.uid = ?",
+                queryUid
+            );
             
-            json profile;
-            profile["uid"] = queryUid;
-            profile["username"] = res->getString("username");
-            profile["email"] = res->getString("email");
-            profile["nickname"] = res->getString("nickname");
-            profile["level"] = res->getInt("level");
-            profile["exp"] = res->getInt("exp");
-            profile["wins"] = res->getInt("wins");
-            profile["losses"] = res->getInt("losses");
-            profile["kills"] = res->getInt("kills");
-            profile["deaths"] = res->getInt("deaths");
-            profile["rank_score"] = res->getInt("rank_score");
-            
-            resp["data"] = profile;
-            
-            // 缓存到Redis（5分钟）
-            auto redisConn2 = common::cache::RedisConnectionPool::getInstance().getConnection();
-            if (redisConn2) {
-                redisReply* reply = redisConn2->executeCommand("SETEX %s 300 %s", 
-                                                              cacheKey.c_str(), 
-                                                              profile.dump().c_str());
-                if (reply) {
-                    freeReplyObject(reply);
+            json resp;
+            if (res->next()) {
+                resp["code"] = 0;
+                resp["message"] = "Success";
+                
+                json profile;
+                profile["uid"] = queryUid;
+                profile["username"] = res->getString("username");
+                profile["email"] = res->getString("email");
+                profile["nickname"] = res->getString("nickname");
+                profile["level"] = res->getInt("level");
+                profile["exp"] = res->getInt("exp");
+                profile["wins"] = res->getInt("wins");
+                profile["losses"] = res->getInt("losses");
+                profile["kills"] = res->getInt("kills");
+                profile["deaths"] = res->getInt("deaths");
+                profile["rank_score"] = res->getInt("rank_score");
+                
+                resp["data"] = profile;
+                
+                // 缓存到Redis（5分钟）
+                auto redisConn2 = common::cache::RedisConnectionPool::getInstance().getConnection();
+                if (redisConn2) {
+                    redisReply* reply = redisConn2->executeCommand("SETEX %s 300 %s", 
+                                                                  cacheKey.c_str(), 
+                                                                  profile.dump().c_str());
+                    if (reply) {
+                        freeReplyObject(reply);
+                    }
+                    common::cache::RedisConnectionPool::getInstance().releaseConnection(redisConn2);
                 }
-                common::cache::RedisConnectionPool::getInstance().releaseConnection(redisConn2);
+            } else {
+                resp["code"] = 3;
+                resp["message"] = "User not found";
             }
-        } else {
-            resp["code"] = 3;
-            resp["message"] = "User not found";
+            
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::PROFILE_RESPONSE),
+                        uid, resp.dump());
+        } catch (const std::exception& e) {
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            throw;
         }
-        
-        common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
-        
-        sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::PROFILE_RESPONSE),
-                    uid, resp.dump());
-        
     } catch (const std::exception& e) {
         LOG_ERROR("Query profile error: " + std::string(e.what()));
         sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::PROFILE_RESPONSE),
@@ -249,25 +252,28 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
         }
         
         // 更新玩家统计
-        common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
-            "UPDATE user_profiles SET "
-            "wins = wins + ?, "
-            "losses = losses + ?, "
-            "kills = kills + ?, "
-            "deaths = deaths + ?, "
-            "exp = exp + ?, "
-            "rank_score = rank_score + ? "
-            "WHERE uid = ?"));
-        
-        pstmt->setInt(1, isWinner ? 1 : 0);
-        pstmt->setInt(2, isWinner ? 0 : 1);
-        pstmt->setInt(3, kills);
-        pstmt->setInt(4, deaths);
-        pstmt->setInt(5, isWinner ? 50 : 20); // 胜利得50经验，失败得20经验
-        pstmt->setInt(6, isWinner ? 25 : -10); // 胜利加25分，失败减10分
-        pstmt->setUInt64(7, playerUid);
-        
-        pstmt->executeUpdate();
+        try {
+            conn->executeUpdate(
+                "UPDATE user_profiles SET "
+                "wins = wins + ?, "
+                "losses = losses + ?, "
+                "kills = kills + ?, "
+                "deaths = deaths + ?, "
+                "exp = exp + ?, "
+                "rank_score = rank_score + ? "
+                "WHERE uid = ?",
+                isWinner ? 1 : 0,
+                isWinner ? 0 : 1,
+                kills,
+                deaths,
+                isWinner ? 50 : 20,
+                isWinner ? 25 : -10,
+                playerUid
+            );
+        } catch (...) {
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            throw;
+        }
         
         // 清除缓存
         std::string cacheKey = "profile:" + std::to_string(playerUid);

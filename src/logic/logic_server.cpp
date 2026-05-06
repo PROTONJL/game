@@ -375,13 +375,12 @@ void LogicServer::endGame(GameRoom* room, uint64_t winnerUid) {
     try {
         auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
         if (conn) {
-            common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
+            conn->executeUpdate(
                 "UPDATE battle_records SET winner_uid = ?, end_time = NOW(), "
                 "duration_seconds = TIMESTAMPDIFF(SECOND, start_time, NOW()) "
-                "WHERE room_id = ?"));
-            pstmt->setUInt64(1, winnerUid);
-            pstmt->setString(2, room->roomId);
-            pstmt->executeUpdate();
+                "WHERE room_id = ?",
+                winnerUid, room->roomId
+            );
             
             common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         }

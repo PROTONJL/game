@@ -5,12 +5,10 @@
 #include <queue>
 #include <mutex>
 #include <condition_variable>
-
-// 前向声明
-namespace sql {
-    class Connection;
-    class Driver;
-}
+#include <type_traits>
+#include <mysql_connection.h>
+#include <cppconn/prepared_statement.h>
+#include <cppconn/resultset.h>
 
 namespace common {
 namespace db {
@@ -27,6 +25,37 @@ public:
     
     // 检查连接是否有效
     bool isValid() const;
+    
+    // 执行参数化查询 (防止SQL注入)
+    template<typename... Args>
+    std::unique_ptr<sql::ResultSet> executeQuery(const std::string& sql, Args&&... args) {
+        auto pstmt = std::unique_ptr<sql::PreparedStatement>(connection_->prepareStatement(sql));
+        bindParams(pstmt.get(), 1, std::forward<Args>(args)...);
+        return std::unique_ptr<sql::ResultSet>(pstmt->executeQuery());
+    }
+    
+    // 执行参数化更新
+    template<typename... Args>
+    int executeUpdate(const std::string& sql, Args&&... args) {
+        auto pstmt = std::unique_ptr<sql::PreparedStatement>(connection_->prepareStatement(sql));
+        bindParams(pstmt.get(), 1, std::forward<Args>(args)...);
+        return pstmt->executeUpdate();
+    }
+
+private:
+    void bindParams(sql::PreparedStatement* pstmt, int index) {}
+    
+    template<typename T, typename... Args>
+    void bindParams(sql::PreparedStatement* pstmt, int index, T&& value, Args&&... args) {
+        if constexpr (std::is_same_v<std::decay_t<T>, std::string>) {
+            pstmt->setString(index, value);
+        } else if constexpr (std::is_integral_v<std::decay_t<T>>) {
+            pstmt->setInt64(index, static_cast<int64_t>(value));
+        } else if constexpr (std::is_floating_point_v<std::decay_t<T>>) {
+            pstmt->setDouble(index, value);
+        }
+        bindParams(pstmt, index + 1, std::forward<Args>(args)...);
+    }
     
 private:
     sql::Driver* driver_;

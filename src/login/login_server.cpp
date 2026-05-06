@@ -180,56 +180,57 @@ void LoginServer::handleLogin(struct bufferevent* bev, uint64_t uid, const std::
             return;
         }
         
-        common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
-            "SELECT uid, password_hash FROM users WHERE username = ? AND status = 1"));
-        pstmt->setString(1, username);
-        
-        common::db::ResultSetPtr res(pstmt->executeQuery());
-        
-        json resp;
-        if (res->next()) {
-            uint64_t dbUid = res->getUInt64("uid");
-            std::string passwordHash = res->getString("password_hash");
+        try {
+            auto res = conn->executeQuery(
+                "SELECT uid, password_hash FROM users WHERE username = ? AND status = 1",
+                username
+            );
             
-            // 使用bcrypt验证密码
-            bool passwordValid = common::security::PasswordHasher::verifyPassword(password, passwordHash);
-            
-            if (passwordValid) {
-                // 生成Token
-                std::string token = common::utils::TokenManager::generateToken(dbUid);
+            json resp;
+            if (res->next()) {
+                uint64_t dbUid = res->getUInt64("uid");
+                std::string passwordHash = res->getString("password_hash");
                 
-                // 保存Token到Redis
-                common::cache::RedisClient::getInstance().set(
-                    "token:" + token, std::to_string(dbUid), 86400); // 24小时过期
+                // 使用bcrypt验证密码
+                bool passwordValid = common::security::PasswordHasher::verifyPassword(password, passwordHash);
                 
-                // 更新最后登录时间
-                common::db::PreparedStatementPtr updateStmt(conn->getConnection()->prepareStatement(
-                    "UPDATE users SET last_login = NOW() WHERE uid = ?"));
-                updateStmt->setUInt64(1, dbUid);
-                updateStmt->executeUpdate();
-                
-                // 添加到在线用户
-                onlineUsers_[dbUid] = bev;
-                
-                resp["code"] = 0;
-                resp["message"] = "Success";
-                resp["uid"] = dbUid;
-                resp["token"] = token;
-                
-                LOG_INFO("User " + username + " logged in successfully");
+                if (passwordValid) {
+                    // 生成Token
+                    std::string token = common::utils::TokenManager::generateToken(dbUid);
+                    
+                    // 保存Token到Redis
+                    common::cache::RedisClient::getInstance().set(
+                        "token:" + token, std::to_string(dbUid), 86400); // 24小时过期
+                    
+                    // 更新最后登录时间
+                    conn->executeUpdate("UPDATE users SET last_login = NOW() WHERE uid = ?", dbUid);
+                    
+                    // 添加到在线用户
+                    onlineUsers_[dbUid] = bev;
+                    
+                    resp["code"] = 0;
+                    resp["message"] = "Success";
+                    resp["uid"] = dbUid;
+                    resp["token"] = token;
+                    
+                    LOG_INFO("User " + username + " logged in successfully");
+                } else {
+                    resp["code"] = 1;
+                    resp["message"] = "Invalid password";
+                }
             } else {
-                resp["code"] = 1;
-                resp["message"] = "Invalid password";
+                resp["code"] = 3;
+                resp["message"] = "User not found";
             }
-        } else {
-            resp["code"] = 3;
-            resp["message"] = "User not found";
+            
+            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
+                        uid, resp.dump());
+            
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+        } catch (...) {
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            throw;
         }
-        
-        sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::LOGIN_RESPONSE),
-                    uid, resp.dump());
-        
-        common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         
     } catch (const std::exception& e) {
         LOG_ERROR("Login error: " + std::string(e.what()));
@@ -260,53 +261,63 @@ void LoginServer::handleRegister(struct bufferevent* bev, uint64_t uid, const st
         }
         
         // 检查用户名是否已存在
-        common::db::PreparedStatementPtr checkStmt(conn->getConnection()->prepareStatement(
-            "SELECT COUNT(*) as cnt FROM users WHERE username = ?"));
-        checkStmt->setString(1, username);
-        common::db::ResultSetPtr res(checkStmt->executeQuery());
-        
-        if (res->next() && res->getInt("cnt") > 0) {
-            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+        try {
+            auto res = conn->executeQuery(
+                "SELECT COUNT(*) as cnt FROM users WHERE username = ?",
+                username
+            );
             
-            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
-                        uid, R"({"code":4,"message":"Username already exists"})");
-            return;
+            if (res->next() && res->getInt("cnt") > 0) {
+                common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+                
+                sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                            uid, R"({"code":4,"message":"Username already exists"})");
+                return;
+            }
+        } catch (...) {
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            throw;
         }
         
         // 插入新用户
-        common::db::PreparedStatementPtr insertStmt(conn->getConnection()->prepareStatement(
-            "INSERT INTO users (username, password_hash, email) VALUES (?, ?, ?)"));
-        insertStmt->setString(1, username);
-        
-        // 使用bcrypt哈希密码
-        std::string passwordHash = common::security::PasswordHasher::hashPassword(password);
-        if (passwordHash.empty()) {
-            LOG_ERROR("Failed to hash password for user: " + username);
-            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+        try {
+            // 使用bcrypt哈希密码
+            std::string passwordHash = common::security::PasswordHasher::hashPassword(password);
+            if (passwordHash.empty()) {
+                LOG_ERROR("Failed to hash password for user: " + username);
+                common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+                
+                sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
+                            uid, R"({"code":6,"message":"Server error"})");
+                return;
+            }
             
-            sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::REGISTER_RESPONSE),
-                        uid, R"({"code":6,"message":"Server error"})");
-            return;
+            conn->executeUpdate(
+                "INSERT INTO users (username, password_hash, email) VALUES (?, ?, ?)",
+                username, passwordHash, email
+            );
+        } catch (...) {
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            throw;
         }
-        
-        insertStmt->setString(2, passwordHash);
-        insertStmt->setString(3, email);
-        insertStmt->executeUpdate();
         
         // 获取最后插入的ID
-        common::db::StatementPtr stmt(conn->getConnection()->createStatement());
-        common::db::ResultSetPtr idRes(stmt->executeQuery("SELECT LAST_INSERT_ID() as id"));
         uint64_t newUid = 0;
-        if (idRes->next()) {
-            newUid = idRes->getUInt64("id");
+        try {
+            auto idRes = conn->executeQuery("SELECT LAST_INSERT_ID() as id");
+            if (idRes->next()) {
+                newUid = idRes->getUInt64("id");
+            }
+            
+            // 创建用户资料
+            conn->executeUpdate(
+                "INSERT INTO user_profiles (uid, nickname) VALUES (?, ?)",
+                newUid, username
+            );
+        } catch (...) {
+            common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+            throw;
         }
-        
-        // 创建用户资料
-        common::db::PreparedStatementPtr profileStmt(conn->getConnection()->prepareStatement(
-            "INSERT INTO user_profiles (uid, nickname) VALUES (?, ?)"));
-        profileStmt->setUInt64(1, newUid);
-        profileStmt->setString(2, username);
-        profileStmt->executeUpdate();
         
         common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         

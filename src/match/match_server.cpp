@@ -164,15 +164,19 @@ void MatchServer::handleMatchRequest(struct bufferevent* bev, uint64_t uid, cons
         
         auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
         if (conn) {
-            common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
-                "SELECT rank_score FROM user_profiles WHERE uid = ?"));
-            pstmt->setUInt64(1, uid);
-            common::db::ResultSetPtr res(pstmt->executeQuery());
-            
-            if (res->next()) {
-                rankScore = res->getInt("rank_score");
+            try {
+                auto res = conn->executeQuery(
+                    "SELECT rank_score FROM user_profiles WHERE uid = ?",
+                    uid
+                );
+                
+                if (res->next()) {
+                    rankScore = res->getInt("rank_score");
+                }
+            } catch (...) {
+                common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+                throw;
             }
-            
             common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         }
         
@@ -280,13 +284,15 @@ void MatchServer::createRoom(const MatchPlayer& player1, const MatchPlayer& play
         // 保存房间到数据库
         auto conn = common::db::MySqlConnectionPool::getInstance().getConnection();
         if (conn) {
-            common::db::PreparedStatementPtr pstmt(conn->getConnection()->prepareStatement(
-                "INSERT INTO rooms (room_id, player1_uid, player2_uid, status) VALUES (?, ?, ?, 1)"));
-            pstmt->setString(1, roomId);
-            pstmt->setUInt64(2, player1.uid);
-            pstmt->setUInt64(3, player2.uid);
-            pstmt->executeUpdate();
-            
+            try {
+                conn->executeUpdate(
+                    "INSERT INTO rooms (room_id, player1_uid, player2_uid, status) VALUES (?, ?, ?, 1)",
+                    roomId, player1.uid, player2.uid
+                );
+            } catch (...) {
+                common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
+                throw;
+            }
             common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         }
         

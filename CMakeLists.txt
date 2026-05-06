@@ -76,6 +76,7 @@ add_library(common_lib STATIC
     src/common/net/connection_manager.cpp
     src/common/db/mysql_pool.cpp
     src/common/db/redis_client.cpp
+    src/common/db/redis_pool.cpp
     src/common/utils/token.cpp
     src/common/config/config_manager.cpp
     src/common/security/password_hasher.cpp

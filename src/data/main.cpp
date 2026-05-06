@@ -2,6 +2,7 @@
 #include "../common/log/logger.h"
 #include "../common/db/mysql_pool.h"
 #include "../common/db/redis_client.h"
+#include "../common/db/redis_pool.h"
 #include "../common/config/config_manager.h"
 #include <iostream>
 #include <csignal>
@@ -78,7 +79,7 @@ int main() {
         return -1;
     }
     
-    // 初始化Redis（从配置读取）
+    // 初始化Redis连接池（从配置读取）
     try {
         std::string redisHost = config.getString("redis", "host", "127.0.0.1");
         uint16_t redisPort = config.getPort("redis", "port", 6379);
@@ -86,9 +87,15 @@ int main() {
         
         LOG_INFO("Connecting to Redis: " + redisHost + ":" + std::to_string(redisPort));
         
-        common::cache::RedisClient::getInstance().init(redisHost, redisPort, redisPassword);
+        // 使用新的Redis连接池：初始5个，最大20个，命令超时1秒
+        common::cache::RedisConnectionPool::getInstance().init(
+            redisHost, redisPort, redisPassword,
+            5,    // initialSize
+            20,   // maxSize
+            1000  // commandTimeoutMs
+        );
     } catch (const std::exception& e) {
-        LOG_ERROR("Failed to init Redis: " + std::string(e.what()));
+        LOG_ERROR("Failed to init Redis pool: " + std::string(e.what()));
         return -1;
     }
     

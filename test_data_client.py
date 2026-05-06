@@ -105,8 +105,8 @@ def test_query_profile():
     try:
         client.connect()
         
-        # 查询用户1的资料
-        result = client.query_profile(requester_uid=1, query_uid=1)
+        # 查询用户6的资料
+        result = client.query_profile(requester_uid=1, query_uid=6)
         
         if result and result.get('code') == 0:
             print("✓ Profile query successful")
@@ -128,10 +128,10 @@ def test_update_stats():
     try:
         client.connect()
         
-        # 模拟玩家1赢得比赛，击杀10，死亡3
+        # 模拟玩家6赢得比赛，击杀10，死亡3
         result = client.update_stats(
             requester_uid=1,
-            player_uid=1,
+            player_uid=6,
             is_winner=True,
             kills=10,
             deaths=3
@@ -144,7 +144,7 @@ def test_update_stats():
         
         # 再次查询资料，验证更新
         print("\nVerifying update...")
-        profile_result = client.query_profile(requester_uid=1, query_uid=1)
+        profile_result = client.query_profile(requester_uid=1, query_uid=6)
         
         if profile_result and profile_result.get('code') == 0:
             data = profile_result.get('data', {})
@@ -165,11 +165,11 @@ def test_cache():
         
         # 第一次查询（从数据库）
         print("First query (from database)...")
-        result1 = client.query_profile(requester_uid=1, query_uid=1)
+        result1 = client.query_profile(requester_uid=1, query_uid=6)
         
         # 第二次查询（应该从缓存）
         print("\nSecond query (should be from cache)...")
-        result2 = client.query_profile(requester_uid=1, query_uid=1)
+        result2 = client.query_profile(requester_uid=1, query_uid=6)
         
         if result1 and result2:
             print("✓ Both queries successful")

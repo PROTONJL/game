@@ -2,6 +2,7 @@
 #include "../common/log/logger.h"
 #include "../common/protocol/message_id.h"
 #include "../common/db/resource_manager.h"
+#include "../common/db/redis_pool.h"
 #include <event2/buffer.h>
 #include <nlohmann/json.hpp>
 #include <mysql_connection.h>
@@ -137,7 +138,18 @@ void DataServer::handleQueryProfile(struct bufferevent* bev, uint64_t uid, const
         
         // 先尝试从Redis缓存获取
         std::string cacheKey = "profile:" + std::to_string(queryUid);
-        std::string cachedData = common::cache::RedisClient::getInstance().get(cacheKey);
+        auto redisConn = common::cache::RedisConnectionPool::getInstance().getConnection();
+        std::string cachedData;
+        if (redisConn) {
+            redisReply* reply = redisConn->executeCommand("GET %s", cacheKey.c_str());
+            if (reply && reply->type == REDIS_REPLY_STRING) {
+                cachedData = std::string(reply->str, reply->len);
+            }
+            if (reply) {
+                freeReplyObject(reply);
+            }
+            common::cache::RedisConnectionPool::getInstance().releaseConnection(redisConn);
+        }
         
         if (!cachedData.empty()) {
             // 缓存命中
@@ -188,7 +200,16 @@ void DataServer::handleQueryProfile(struct bufferevent* bev, uint64_t uid, const
             resp["data"] = profile;
             
             // 缓存到Redis（5分钟）
-            common::cache::RedisClient::getInstance().set(cacheKey, profile.dump(), 300);
+            auto redisConn2 = common::cache::RedisConnectionPool::getInstance().getConnection();
+            if (redisConn2) {
+                redisReply* reply = redisConn2->executeCommand("SETEX %s 300 %s", 
+                                                              cacheKey.c_str(), 
+                                                              profile.dump().c_str());
+                if (reply) {
+                    freeReplyObject(reply);
+                }
+                common::cache::RedisConnectionPool::getInstance().releaseConnection(redisConn2);
+            }
         } else {
             resp["code"] = 3;
             resp["message"] = "User not found";
@@ -250,7 +271,14 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
         
         // 清除缓存
         std::string cacheKey = "profile:" + std::to_string(playerUid);
-        common::cache::RedisClient::getInstance().del(cacheKey);
+        auto redisConn = common::cache::RedisConnectionPool::getInstance().getConnection();
+        if (redisConn) {
+            redisReply* reply = redisConn->executeCommand("DEL %s", cacheKey.c_str());
+            if (reply) {
+                freeReplyObject(reply);
+            }
+            common::cache::RedisConnectionPool::getInstance().releaseConnection(redisConn);
+        }
         
         common::db::MySqlConnectionPool::getInstance().releaseConnection(conn);
         

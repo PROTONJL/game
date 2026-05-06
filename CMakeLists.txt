@@ -73,6 +73,7 @@ link_directories(
 add_library(common_lib STATIC
     src/common/log/logger.cpp
     src/common/net/packet.cpp
+    src/common/net/connection_manager.cpp
     src/common/db/mysql_pool.cpp
     src/common/db/redis_client.cpp
     src/common/utils/token.cpp

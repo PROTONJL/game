@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <mutex>
 #include "../common/net/packet.h"
+#include "../common/net/connection_manager.h"
 
 namespace gate {
 
@@ -38,10 +39,15 @@ private:
     // 转发消息到后端服务
     void forwardToBackend(uint64_t uid, const std::vector<uint8_t>& data);
     
+    // 心跳定时器回调
+    static void onHeartbeatTimer(evutil_socket_t fd, short events, void* ptr);
+    void checkHeartbeats();
+    
     struct event_base* base_ = nullptr;
     struct evconnlistener* tcpListener_ = nullptr;
     evutil_socket_t udpSocket_ = -1;
     struct event* udpEvent_ = nullptr;
+    struct event* heartbeatTimer_ = nullptr;  // 心跳定时器
     
     // 客户端连接管理
     struct ClientInfo {

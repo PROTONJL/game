@@ -7,7 +7,7 @@
 namespace gate {
 
 GateServer::GateServer() : base_(nullptr), tcpListener_(nullptr), 
-                           udpSocket_(-1), udpEvent_(nullptr) {
+                           udpSocket_(-1), udpEvent_(nullptr), heartbeatTimer_(nullptr) {
 }
 
 GateServer::~GateServer() {
@@ -23,6 +23,27 @@ bool GateServer::start(uint16_t tcpPort, uint16_t udpPort) {
         LOG_ERROR("Failed to create event_base");
         return false;
     }
+    
+    // 初始化连接管理器
+    common::net::ConnectionManager::getInstance().init(1000, 30);  // 最大1000连接，30秒心跳超时
+    
+    // 设置连接管理器的回调
+    auto& connMgr = common::net::ConnectionManager::getInstance();
+    connMgr.setHeartbeatTimeoutCallback([&connMgr](evutil_socket_t fd, uint64_t uid) {
+        LOG_WARN("Heartbeat timeout, closing connection: fd=" + std::to_string(fd));
+        // 关闭bufferevent
+        auto conn = connMgr.getConnection(fd);
+        if (conn && conn->bev) {
+            bufferevent_free(conn->bev);
+        }
+    });
+    
+    connMgr.setConnectionCloseCallback([this](evutil_socket_t fd, uint64_t uid) {
+        // 清理本地映射
+        std::lock_guard<std::mutex> lock(clientsMutex_);
+        uidToSocket_.erase(uid);
+        tcpClients_.erase(fd);
+    });
     
     // 设置TCP监听
     struct sockaddr_in tcpAddr;
@@ -74,6 +95,16 @@ bool GateServer::start(uint16_t tcpPort, uint16_t udpPort) {
     
     LOG_INFO("UDP listener started on port " + std::to_string(udpPort));
     
+    // 启动心跳定时器（每10秒检查一次）
+    struct timeval heartbeatInterval;
+    heartbeatInterval.tv_sec = 10;
+    heartbeatInterval.tv_usec = 0;
+    
+    heartbeatTimer_ = event_new(base_, -1, EV_PERSIST, onHeartbeatTimer, this);
+    event_add(heartbeatTimer_, &heartbeatInterval);
+    
+    LOG_INFO("Heartbeat timer started: interval=10s, timeout=30s");
+    
     // 运行事件循环
     LOG_INFO("GateServer is running...");
     event_base_dispatch(base_);
@@ -83,6 +114,12 @@ bool GateServer::start(uint16_t tcpPort, uint16_t udpPort) {
 
 void GateServer::stop() {
     LOG_INFO("Stopping GateServer...");
+    
+    // 停止心跳定时器
+    if (heartbeatTimer_) {
+        event_free(heartbeatTimer_);
+        heartbeatTimer_ = nullptr;
+    }
     
     if (udpEvent_) {
         event_free(udpEvent_);
@@ -119,6 +156,13 @@ void GateServer::onTcpAccept(evconnlistener* listener, evutil_socket_t fd,
                              struct sockaddr* addr, int socklen, void* ptr) {
     auto* server = static_cast<GateServer*>(ptr);
     
+    // 检查连接数限制
+    if (common::net::ConnectionManager::getInstance().isConnectionLimitReached()) {
+        LOG_WARN("Connection limit reached, rejecting new connection");
+        close(fd);
+        return;
+    }
+    
     LOG_INFO("New TCP connection from " + 
              std::string(inet_ntoa(((sockaddr_in*)addr)->sin_addr)));
     
@@ -134,7 +178,10 @@ void GateServer::onTcpAccept(evconnlistener* listener, evutil_socket_t fd,
     bufferevent_setcb(bev, onTcpRead, nullptr, onTcpEvent, server);
     bufferevent_enable(bev, EV_READ | EV_WRITE);
     
-    // 保存客户端信息
+    // 添加到连接管理器
+    common::net::ConnectionManager::getInstance().addConnection(fd, bev);
+    
+    // 保存客户端信息（兼容旧代码）
     std::lock_guard<std::mutex> lock(server->clientsMutex_);
     ClientInfo info;
     info.bev = bev;
@@ -145,6 +192,10 @@ void GateServer::onTcpAccept(evconnlistener* listener, evutil_socket_t fd,
 
 void GateServer::onTcpRead(struct bufferevent* bev, void* ptr) {
     auto* server = static_cast<GateServer*>(ptr);
+    evutil_socket_t fd = bufferevent_getfd(bev);
+    
+    // 更新活跃时间
+    common::net::ConnectionManager::getInstance().updateActiveTime(fd);
     
     struct evbuffer* input = bufferevent_get_input(bev);
     size_t len = evbuffer_get_length(input);
@@ -163,24 +214,18 @@ void GateServer::onTcpRead(struct bufferevent* bev, void* ptr) {
 
 void GateServer::onTcpEvent(struct bufferevent* bev, short events, void* ptr) {
     auto* server = static_cast<GateServer*>(ptr);
+    evutil_socket_t fd = bufferevent_getfd(bev);
     
     if (events & BEV_EVENT_EOF) {
-        LOG_INFO("TCP connection closed");
+        LOG_INFO("TCP connection closed: fd=" + std::to_string(fd));
     } else if (events & BEV_EVENT_ERROR) {
-        LOG_ERROR("TCP connection error");
+        LOG_ERROR("TCP connection error: fd=" + std::to_string(fd));
+    } else if (events & BEV_EVENT_TIMEOUT) {
+        LOG_WARN("TCP connection timeout: fd=" + std::to_string(fd));
     }
     
-    // 移除客户端
-    evutil_socket_t fd = bufferevent_getfd(bev);
-    std::lock_guard<std::mutex> lock(server->clientsMutex_);
-    
-    auto it = server->tcpClients_.find(fd);
-    if (it != server->tcpClients_.end()) {
-        if (it->second.uid != 0) {
-            server->uidToSocket_.erase(it->second.uid);
-        }
-        server->tcpClients_.erase(it);
-    }
+    // 从连接管理器移除
+    common::net::ConnectionManager::getInstance().removeConnection(fd);
     
     bufferevent_free(bev);
 }
@@ -237,6 +282,24 @@ void GateServer::forwardToBackend(uint64_t uid, const std::vector<uint8_t>& data
     // TODO: 根据消息类型转发到不同的后端服务
     // 目前只是简单的日志记录
     LOG_DEBUG("Forwarding message to backend, uid: " + std::to_string(uid));
+}
+
+void GateServer::onHeartbeatTimer(evutil_socket_t fd, short events, void* ptr) {
+    auto* server = static_cast<GateServer*>(ptr);
+    server->checkHeartbeats();
+}
+
+void GateServer::checkHeartbeats() {
+    common::net::ConnectionManager::getInstance().checkHeartbeat();
+    
+    // 打印连接统计
+    auto stats = common::net::ConnectionManager::getInstance().getStats();
+    LOG_DEBUG("Connection stats: total=" + std::to_string(stats.totalConnections) +
+              "/" + std::to_string(stats.maxConnections) +
+              ", auth=" + std::to_string(stats.authenticatedCount) +
+              ", accepted=" + std::to_string(stats.totalAccepted) +
+              ", rejected=" + std::to_string(stats.totalRejected) +
+              ", timeout=" + std::to_string(stats.totalTimeout));
 }
 
 } // namespace gate

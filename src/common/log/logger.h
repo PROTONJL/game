@@ -31,8 +31,12 @@ private:
 } // namespace log
 } // namespace common
 
-// 宏定义方便使用
-#define LOG_INFO(msg) common::log::Logger::getInstance().info(msg)
-#define LOG_WARN(msg) common::log::Logger::getInstance().warn(msg)
-#define LOG_ERROR(msg) common::log::Logger::getInstance().error(msg)
-#define LOG_DEBUG(msg) common::log::Logger::getInstance().debug(msg)
+// 宏定义方便使用 (支持文件名和行号)
+#define LOG_INFO(msg) common::log::Logger::getInstance().info("[" __FILE__ ":" STRINGIFY(__LINE__) "] " msg)
+#define LOG_WARN(msg) common::log::Logger::getInstance().warn("[" __FILE__ ":" STRINGIFY(__LINE__) "] " msg)
+#define LOG_ERROR(msg) common::log::Logger::getInstance().error("[" __FILE__ ":" STRINGIFY(__LINE__) "] " msg)
+#define LOG_DEBUG(msg) common::log::Logger::getInstance().debug("[" __FILE__ ":" STRINGIFY(__LINE__) "] " msg)
+
+// 辅助宏
+#define STRINGIFY(x) STRINGIFY_HELPER(x)
+#define STRINGIFY_HELPER(x) #x

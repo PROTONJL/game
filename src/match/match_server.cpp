@@ -84,8 +84,8 @@ void MatchServer::stop() {
     waitingPlayers_.clear();
 }
 
-void MatchServer::onAccept(evconnlistener* listener, evutil_socket_t fd,
-                          struct sockaddr* addr, int socklen, void* ptr) {
+void MatchServer::onAccept(evconnlistener* /*listener*/, evutil_socket_t fd,
+                          struct sockaddr* addr, int /*socklen*/, void* ptr) {
     auto* server = static_cast<MatchServer*>(ptr);
     
     LOG_INFO("New connection from " + 
@@ -129,8 +129,7 @@ void MatchServer::onRead(struct bufferevent* bev, void* ptr) {
     server->handleMessage(bev, packet);
 }
 
-void MatchServer::onEvent(struct bufferevent* bev, short events, void* ptr) {
-    auto* server = static_cast<MatchServer*>(ptr);
+void MatchServer::onEvent(struct bufferevent* bev, short events, void* /*ptr*/) {
     
     if (events & BEV_EVENT_EOF) {
         LOG_INFO("Connection closed");
@@ -151,13 +150,16 @@ void MatchServer::handleMessage(struct bufferevent* bev, const common::net::Pack
         case common::protocol::MessageId::MATCH_CANCEL:
             handleMatchCancel(bev, packet.getUid(), packet.getBody());
             break;
+        case common::protocol::MessageId::HEARTBEAT:
+            handleHeartbeat(bev, packet.getUid(), packet.getBody());
+            break;
         default:
             LOG_WARN("Unknown message ID: " + std::to_string(packet.getMessageId()));
             break;
     }
 }
 
-void MatchServer::handleMatchRequest(struct bufferevent* bev, uint64_t uid, const std::string& body) {
+void MatchServer::handleMatchRequest(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
     try {
         // 获取玩家分数
         int rankScore = 1000; // 默认分数
@@ -207,7 +209,7 @@ void MatchServer::handleMatchRequest(struct bufferevent* bev, uint64_t uid, cons
     }
 }
 
-void MatchServer::handleMatchCancel(struct bufferevent* bev, uint64_t uid, const std::string& body) {
+void MatchServer::handleMatchCancel(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
     std::lock_guard<std::mutex> lock(queueMutex_);
     
     // 从等待列表中移除
@@ -222,6 +224,18 @@ void MatchServer::handleMatchCancel(struct bufferevent* bev, uint64_t uid, const
     resp["message"] = "Match cancelled";
     
     sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::MATCH_RESPONSE),
+                uid, resp.dump());
+}
+
+void MatchServer::handleHeartbeat(struct bufferevent* /*bev*/, uint64_t uid, const std::string& /*body*/) {
+    // 心跳响应，保持连接活跃
+    LOG_DEBUG("Heartbeat received from user " + std::to_string(uid));
+    
+    json resp;
+    resp["code"] = 0;
+    resp["message"] = "pong";
+    
+    sendResponse(nullptr, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
                 uid, resp.dump());
 }
 

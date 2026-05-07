@@ -42,6 +42,9 @@ private:
     // 登出处理
     void handleLogout(struct bufferevent* bev, uint64_t uid, const std::string& body);
     
+    // 心跳处理
+    void handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& body);
+    
     // 发送响应
     void sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,
                      const std::string& body);

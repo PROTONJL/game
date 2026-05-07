@@ -154,6 +154,9 @@ void LoginServer::handleMessage(struct bufferevent* bev, const common::net::Pack
         case common::protocol::MessageId::LOGOUT_REQUEST:
             handleLogout(bev, packet.getUid(), packet.getBody());
             break;
+        case common::protocol::MessageId::HEARTBEAT:
+            handleHeartbeat(bev, packet.getUid(), packet.getBody());
+            break;
         default:
             LOG_WARN("Unknown message ID: " + std::to_string(packet.getMessageId()));
             break;
@@ -353,6 +356,18 @@ void LoginServer::handleLogout(struct bufferevent* bev, uint64_t uid, const std:
                 uid, resp.dump());
     
     LOG_INFO("User " + std::to_string(uid) + " logged out");
+}
+
+void LoginServer::handleHeartbeat(struct bufferevent* /*bev*/, uint64_t uid, const std::string& /*body*/) {
+    // 心跳响应，保持连接活跃
+    LOG_DEBUG("Heartbeat received from user " + std::to_string(uid));
+    
+    json resp;
+    resp["code"] = 0;
+    resp["message"] = "pong";
+    
+    sendResponse(nullptr, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
+                uid, resp.dump());
 }
 
 void LoginServer::sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,

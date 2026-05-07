@@ -50,6 +50,9 @@ private:
     // 取消匹配
     void handleMatchCancel(struct bufferevent* bev, uint64_t uid, const std::string& body);
     
+    // 心跳处理
+    void handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& body);
+    
     // 匹配线程
     void matchThreadFunc();
     

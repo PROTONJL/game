@@ -307,7 +307,7 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
     }
 }
 
-void DataServer::handleHeartbeat(struct bufferevent* /*bev*/, uint64_t uid, const std::string& /*body*/) {
+void DataServer::handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
     // 心跳响应，保持连接活跃
     LOG_DEBUG("Heartbeat received from user " + std::to_string(uid));
     
@@ -315,7 +315,7 @@ void DataServer::handleHeartbeat(struct bufferevent* /*bev*/, uint64_t uid, cons
     resp["code"] = 0;
     resp["message"] = "pong";
     
-    sendResponse(nullptr, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
+    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
                 uid, resp.dump());
 }
 

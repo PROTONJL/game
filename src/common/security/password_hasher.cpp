@@ -16,7 +16,7 @@ std::string PasswordHasher::hashPassword(const std::string& password) {
     
     // 生成随机盐值（16字符）
     const char* salt_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./";
-    std::string salt = "$6$"; // SHA512-crypt
+    std::string salt = "$6$rounds=100000$"; // SHA512-crypt with 100000 rounds
     
     std::random_device rd;
     std::mt19937 gen(rd());
@@ -38,7 +38,7 @@ std::string PasswordHasher::hashPassword(const std::string& password) {
     }
     
     std::string result(hashed);
-    LOG_DEBUG("Password hashed successfully with SHA512-crypt");
+    LOG_DEBUG("Password hashed successfully with SHA512-crypt (100000 rounds)");
     return result;
 }
 
@@ -70,7 +70,7 @@ bool PasswordHasher::verifyPassword(const std::string& password, const std::stri
 }
 
 bool PasswordHasher::isValidHash(const std::string& hash) {
-    // SHA512-crypt 格式：$6$salt$hash
+    // SHA512-crypt 格式：$6$rounds=N$salt$hash 或 $6$salt$hash
     // 最小长度：$6$ + 最少盐值 + $ + hash
     if (hash.length() < 20) {
         return false;

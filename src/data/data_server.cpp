@@ -111,8 +111,14 @@ void DataServer::onRead(struct bufferevent* bev, void* ptr) {
     server->handleMessage(bev, packet);
 }
 
-void DataServer::onEvent(struct bufferevent* /*bev*/, short /*events*/, void* /*ptr*/) {
-    LOG_INFO("Connection event");
+void DataServer::onEvent(struct bufferevent* bev, short events, void* /*ptr*/) {
+    if (events & BEV_EVENT_EOF) {
+        LOG_INFO("Connection closed");
+    } else if (events & BEV_EVENT_ERROR) {
+        LOG_ERROR("Connection error");
+    }
+    
+    bufferevent_free(bev);
 }
 
 void DataServer::handleMessage(struct bufferevent* bev, const common::net::Packet& packet) {

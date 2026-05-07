@@ -42,12 +42,20 @@ private:
     // 登出处理
     void handleLogout(struct bufferevent* bev, uint64_t uid, const std::string& body);
     
+    // 心跳处理
+    void handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& body);
+    
     // 发送响应
     void sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,
                      const std::string& body);
     
+    // 心跳定时器回调
+    static void onHeartbeatTimer(evutil_socket_t fd, short events, void* ptr);
+    void checkHeartbeats();
+    
     struct event_base* base_ = nullptr;
     struct evconnlistener* listener_ = nullptr;
+    struct event* heartbeatTimer_ = nullptr;  // 心跳定时器
     
     // 在线用户管理
     std::unordered_map<uint64_t, struct bufferevent*> onlineUsers_;

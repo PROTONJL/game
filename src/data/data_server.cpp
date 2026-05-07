@@ -51,6 +51,17 @@ bool DataServer::start(uint16_t port) {
     
     LOG_INFO("DataServer started on port " + std::to_string(port));
     
+    // 启动心跳定时器（每10秒检查一次）
+    struct timeval heartbeatInterval;
+    heartbeatInterval.tv_sec = 10;
+    heartbeatInterval.tv_usec = 0;
+    
+    heartbeatTimer_ = event_new(base_, -1, EV_PERSIST, onHeartbeatTimer, this);
+    if (heartbeatTimer_) {
+        event_add(heartbeatTimer_, &heartbeatInterval);
+        LOG_INFO("Heartbeat timer started (interval: 10s)");
+    }
+    
     // 运行事件循环
     event_base_dispatch(base_);
     
@@ -59,6 +70,12 @@ bool DataServer::start(uint16_t port) {
 
 void DataServer::stop() {
     LOG_INFO("Stopping DataServer...");
+    
+    // 停止心跳定时器
+    if (heartbeatTimer_) {
+        event_free(heartbeatTimer_);
+        heartbeatTimer_ = nullptr;
+    }
     
     if (listener_) {
         evconnlistener_free(listener_);
@@ -124,6 +141,9 @@ void DataServer::handleMessage(struct bufferevent* bev, const common::net::Packe
             break;
         case common::protocol::MessageId::UPDATE_STATS:
             handleUpdateStats(bev, packet.getUid(), packet.getBody());
+            break;
+        case common::protocol::MessageId::HEARTBEAT:
+            handleHeartbeat(bev, packet.getUid(), packet.getBody());
             break;
         default:
             LOG_WARN("Unknown message ID: " + std::to_string(packet.getMessageId()));
@@ -315,6 +335,24 @@ void DataServer::sendResponse(struct bufferevent* bev, uint32_t messageId, uint6
     
     evbuffer* output = bufferevent_get_output(bev);
     evbuffer_add(output, data.data(), data.size());
+}
+
+void DataServer::handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
+    // 回复心跳ACK
+    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT_ACK),
+                uid, R"({"code":0,"message":"pong"})");
+    
+    LOG_DEBUG("Heartbeat from user " + std::to_string(uid));
+}
+
+void DataServer::onHeartbeatTimer(evutil_socket_t /*fd*/, short /*events*/, void* ptr) {
+    auto* server = static_cast<DataServer*>(ptr);
+    server->checkHeartbeats();
+}
+
+void DataServer::checkHeartbeats() {
+    // 打印DataServer统计信息
+    LOG_DEBUG("DataServer heartbeat check");
 }
 
 } // namespace data

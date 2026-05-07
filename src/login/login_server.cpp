@@ -52,6 +52,17 @@ bool LoginServer::start(uint16_t port) {
     
     LOG_INFO("LoginServer started on port " + std::to_string(port));
     
+    // 启动心跳定时器（每10秒检查一次）
+    struct timeval heartbeatInterval;
+    heartbeatInterval.tv_sec = 10;
+    heartbeatInterval.tv_usec = 0;
+    
+    heartbeatTimer_ = event_new(base_, -1, EV_PERSIST, onHeartbeatTimer, this);
+    if (heartbeatTimer_) {
+        event_add(heartbeatTimer_, &heartbeatInterval);
+        LOG_INFO("Heartbeat timer started (interval: 10s)");
+    }
+    
     // 运行事件循环
     event_base_dispatch(base_);
     
@@ -60,6 +71,12 @@ bool LoginServer::start(uint16_t port) {
 
 void LoginServer::stop() {
     LOG_INFO("Stopping LoginServer...");
+    
+    // 停止心跳定时器
+    if (heartbeatTimer_) {
+        event_free(heartbeatTimer_);
+        heartbeatTimer_ = nullptr;
+    }
     
     if (listener_) {
         evconnlistener_free(listener_);
@@ -153,6 +170,9 @@ void LoginServer::handleMessage(struct bufferevent* bev, const common::net::Pack
             break;
         case common::protocol::MessageId::LOGOUT_REQUEST:
             handleLogout(bev, packet.getUid(), packet.getBody());
+            break;
+        case common::protocol::MessageId::HEARTBEAT:
+            handleHeartbeat(bev, packet.getUid(), packet.getBody());
             break;
         default:
             LOG_WARN("Unknown message ID: " + std::to_string(packet.getMessageId()));
@@ -362,6 +382,24 @@ void LoginServer::sendResponse(struct bufferevent* bev, uint32_t messageId, uint
     
     evbuffer* output = bufferevent_get_output(bev);
     evbuffer_add(output, data.data(), data.size());
+}
+
+void LoginServer::handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
+    // 回复心跳ACK
+    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT_ACK),
+                uid, R"({"code":0,"message":"pong"})");
+    
+    LOG_DEBUG("Heartbeat from user " + std::to_string(uid));
+}
+
+void LoginServer::onHeartbeatTimer(evutil_socket_t /*fd*/, short /*events*/, void* ptr) {
+    auto* server = static_cast<LoginServer*>(ptr);
+    server->checkHeartbeats();
+}
+
+void LoginServer::checkHeartbeats() {
+    // 打印在线用户统计
+    LOG_DEBUG("LoginServer online users: " + std::to_string(onlineUsers_.size()));
 }
 
 } // namespace login

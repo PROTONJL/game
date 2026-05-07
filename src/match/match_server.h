@@ -50,6 +50,9 @@ private:
     // 取消匹配
     void handleMatchCancel(struct bufferevent* bev, uint64_t uid, const std::string& body);
     
+    // 心跳处理
+    void handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& body);
+    
     // 匹配线程
     void matchThreadFunc();
     
@@ -63,8 +66,13 @@ private:
     void sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,
                      const std::string& body);
     
+    // 心跳定时器回调
+    static void onHeartbeatTimer(evutil_socket_t fd, short events, void* ptr);
+    void checkHeartbeats();
+    
     struct event_base* base_ = nullptr;
     struct evconnlistener* listener_ = nullptr;
+    struct event* heartbeatTimer_ = nullptr;  // 心跳定时器
     
     // 匹配队列
     std::queue<MatchPlayer> matchQueue_;

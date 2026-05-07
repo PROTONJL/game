@@ -21,47 +21,100 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBEVENT REQUIRED libevent)
 pkg_check_modules(LIBEVENT_PTHREADS REQUIRED libevent_pthreads)
 
-# 尝试使用pkg-config查找MySQL（可选）
-pkg_check_modules(MYSQLCPPCONN mysqlcppconn QUIET)
+# 使用pkg-config查找MySQL
+pkg_check_modules(MYSQLCPPCONN QUIET mysqlcppconn)
 
-# 查找其他依赖
-find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp
-    PATHS /usr/include /usr/local/include
-    PATH_SUFFIXES nlohmann
-)
+# 查找fmt库（spdlog的依赖）
+pkg_check_modules(FMT QUIET fmt)
+if(NOT FMT_FOUND)
+    find_path(FMT_INCLUDE_DIR fmt/core.h
+        PATHS /usr/include /usr/local/include
+    )
+    find_library(FMT_LIB fmt
+        PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu
+    )
+    if(FMT_INCLUDE_DIR AND FMT_LIB)
+        set(FMT_FOUND TRUE)
+        set(FMT_INCLUDE_DIRS ${FMT_INCLUDE_DIR})
+        set(FMT_LIBRARIES ${FMT_LIB})
+    endif()
+endif()
 
-find_path(SPDLOG_INCLUDE_DIR spdlog/spdlog.h
-    PATHS /usr/include /usr/local/include
-)
+# 查找spdlog（依赖fmt）
+pkg_check_modules(SPDLOG QUIET spdlog)
+if(NOT SPDLOG_FOUND)
+    find_path(SPDLOG_INCLUDE_DIR spdlog/spdlog.h
+        PATHS /usr/include /usr/local/include
+    )
+    find_library(SPDLOG_LIB spdlog
+        PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu
+    )
+    if(SPDLOG_INCLUDE_DIR AND SPDLOG_LIB)
+        set(SPDLOG_FOUND TRUE)
+        set(SPDLOG_INCLUDE_DIRS ${SPDLOG_INCLUDE_DIR})
+        set(SPDLOG_LIBRARIES ${SPDLOG_LIB})
+    endif()
+endif()
 
-find_path(HIREDIS_INCLUDE_DIR hiredis/hiredis.h
-    PATHS /usr/include /usr/local/include
-)
+# 查找nlohmann-json
+pkg_check_modules(NLOHMANN_JSON QUIET nlohmann_json)
+if(NOT NLOHMANN_JSON_FOUND)
+    find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp
+        PATHS /usr/include /usr/local/include
+        PATH_SUFFIXES nlohmann
+    )
+    if(NLOHMANN_JSON_INCLUDE_DIR)
+        set(NLOHMANN_JSON_FOUND TRUE)
+        set(NLOHMANN_JSON_INCLUDE_DIRS ${NLOHMANN_JSON_INCLUDE_DIR})
+    endif()
+endif()
 
-find_library(HIREDIS_LIB hiredis
-    PATHS /usr/lib /usr/local/lib
-)
+# 查找hiredis
+pkg_check_modules(HIREDIS QUIET hiredis)
+if(NOT HIREDIS_FOUND)
+    find_path(HIREDIS_INCLUDE_DIR hiredis/hiredis.h
+        PATHS /usr/include /usr/local/include
+    )
+    find_library(HIREDIS_LIB hiredis
+        PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu
+    )
+    if(HIREDIS_INCLUDE_DIR AND HIREDIS_LIB)
+        set(HIREDIS_FOUND TRUE)
+        set(HIREDIS_INCLUDE_DIRS ${HIREDIS_INCLUDE_DIR})
+        set(HIREDIS_LIBRARIES ${HIREDIS_LIB})
+    endif()
+endif()
 
 # 查找MySQL依赖
-find_path(MYSQL_INCLUDE_DIR 
-    NAMES mysql_connection.h mysql/mysql.h
-    PATHS /usr/include /usr/local/include /usr/include/mysql /usr/local/include/mysql
-    PATH_SUFFIXES mysql cppconn
-)
+if(NOT MYSQLCPPCONN_FOUND)
+    find_path(MYSQL_INCLUDE_DIR 
+        NAMES mysql_connection.h mysql/mysql.h
+        PATHS /usr/include /usr/local/include /usr/include/mysql /usr/local/include/mysql
+        PATH_SUFFIXES mysql cppconn
+    )
 
-find_library(MYSQL_LIB 
-    NAMES mysqlcppconn mysqlclient
-    PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu
-)
+    find_library(MYSQL_LIB 
+        NAMES mysqlcppconn mysqlclient
+        PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu
+    )
+    if(MYSQL_INCLUDE_DIR AND MYSQL_LIB)
+        set(MYSQL_INCLUDE_DIRS ${MYSQL_INCLUDE_DIR})
+        set(MYSQL_LIBRARIES ${MYSQL_LIB})
+    endif()
+else()
+    set(MYSQL_INCLUDE_DIRS ${MYSQLCPPCONN_INCLUDE_DIRS})
+    set(MYSQL_LIBRARIES ${MYSQLCPPCONN_LIBRARIES})
+endif()
 
 # 包含目录
 include_directories(
     ${CMAKE_SOURCE_DIR}/src
     ${LIBEVENT_INCLUDE_DIRS}
-    ${NLOHMANN_JSON_INCLUDE_DIR}
-    ${SPDLOG_INCLUDE_DIR}
-    ${HIREDIS_INCLUDE_DIR}
-    ${MYSQL_INCLUDE_DIR}
+    ${NLOHMANN_JSON_INCLUDE_DIRS}
+    ${SPDLOG_INCLUDE_DIRS}
+    ${HIREDIS_INCLUDE_DIRS}
+    ${MYSQL_INCLUDE_DIRS}
+    ${FMT_INCLUDE_DIRS}
 )
 
 # 链接目录
@@ -85,12 +138,13 @@ add_library(common_lib STATIC
 target_link_libraries(common_lib
     ${LIBEVENT_LIBRARIES}
     ${LIBEVENT_PTHREADS_LIBRARIES}
-    ${HIREDIS_LIB}
-    ${MYSQL_LIB}
+    ${HIREDIS_LIBRARIES}
+    ${MYSQL_LIBRARIES}
+    ${SPDLOG_LIBRARIES}
+    ${FMT_LIBRARIES}
     crypt
     Threads::Threads
     uuid
-    fmt
 )
 
 # 网关服
@@ -155,8 +209,8 @@ target_link_libraries(data_server
     common_lib
     ${LIBEVENT_LIBRARIES}
     ${LIBEVENT_PTHREADS_LIBRARIES}
-    ${HIREDIS_LIB}
-    ${MYSQL_LIB}
+    ${HIREDIS_LIBRARIES}
+    ${MYSQL_LIBRARIES}
     Threads::Threads
 )
 

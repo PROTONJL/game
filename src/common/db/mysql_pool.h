@@ -43,7 +43,7 @@ public:
     }
 
 private:
-    void bindParams(sql::PreparedStatement* pstmt, int index) {}
+    void bindParams(sql::PreparedStatement* /*pstmt*/, int /*index*/) {}
     
     template<typename T, typename... Args>
     void bindParams(sql::PreparedStatement* pstmt, int index, T&& value, Args&&... args) {

@@ -7,8 +7,8 @@ namespace security {
 
 class PasswordHasher {
 public:
-    // 哈希密码（使用SHA512-crypt）
-    // 返回格式：$6$salt$hash
+    // 哈希密码（使用SHA512-crypt，100000轮迭代）
+    // 返回格式：$6$rounds=100000$salt$hash
     static std::string hashPassword(const std::string& password);
     
     // 验证密码

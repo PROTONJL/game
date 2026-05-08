@@ -128,8 +128,14 @@ void DataServer::onRead(struct bufferevent* bev, void* ptr) {
     server->handleMessage(bev, packet);
 }
 
-void DataServer::onEvent(struct bufferevent* /*bev*/, short /*events*/, void* /*ptr*/) {
-    LOG_INFO("Connection event");
+void DataServer::onEvent(struct bufferevent* bev, short events, void* /*ptr*/) {
+    if (events & BEV_EVENT_EOF) {
+        LOG_INFO("Connection closed");
+    } else if (events & BEV_EVENT_ERROR) {
+        LOG_ERROR("Connection error");
+    }
+    
+    bufferevent_free(bev);
 }
 
 void DataServer::handleMessage(struct bufferevent* bev, const common::net::Packet& packet) {
@@ -322,6 +328,18 @@ void DataServer::handleUpdateStats(struct bufferevent* bev, uint64_t uid, const 
         sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::UPDATE_STATS),
                     uid, R"({"code":6,"message":"Server error"})");
     }
+}
+
+void DataServer::handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
+    // 心跳响应，保持连接活跃
+    LOG_DEBUG("Heartbeat received from user " + std::to_string(uid));
+    
+    json resp;
+    resp["code"] = 0;
+    resp["message"] = "pong";
+    
+    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
+                uid, resp.dump());
 }
 
 void DataServer::sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,

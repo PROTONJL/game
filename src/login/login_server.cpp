@@ -375,8 +375,24 @@ void LoginServer::handleLogout(struct bufferevent* bev, uint64_t uid, const std:
     LOG_INFO("User " + std::to_string(uid) + " logged out");
 }
 
+void LoginServer::handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
+    // 心跳响应，保持连接活跃
+    LOG_DEBUG("Heartbeat received from user " + std::to_string(uid));
+    
+    json resp;
+    resp["code"] = 0;
+    resp["message"] = "pong";
+    
+    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
+                uid, resp.dump());
+}
+
 void LoginServer::sendResponse(struct bufferevent* bev, uint32_t messageId, uint64_t uid,
                               const std::string& body) {
+    if (!bev) {
+        return;
+    }
+    
     common::net::Packet packet(messageId, uid, body);
     auto data = packet.serialize();
     

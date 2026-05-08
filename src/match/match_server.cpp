@@ -244,18 +244,6 @@ void MatchServer::handleMatchCancel(struct bufferevent* bev, uint64_t uid, const
                 uid, resp.dump());
 }
 
-void MatchServer::handleHeartbeat(struct bufferevent* bev, uint64_t uid, const std::string& /*body*/) {
-    // 心跳响应，保持连接活跃
-    LOG_DEBUG("Heartbeat received from user " + std::to_string(uid));
-    
-    json resp;
-    resp["code"] = 0;
-    resp["message"] = "pong";
-    
-    sendResponse(bev, static_cast<uint32_t>(common::protocol::MessageId::HEARTBEAT),
-                uid, resp.dump());
-}
-
 void MatchServer::matchThreadFunc() {
     LOG_INFO("Match thread started");
     
